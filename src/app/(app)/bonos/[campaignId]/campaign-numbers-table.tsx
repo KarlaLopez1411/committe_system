@@ -180,6 +180,9 @@ export function CampaignNumbersTable({
                 {MONTH_INITIALS.map((_, i) => {
                   const month = i + 1;
                   const paid = Boolean(row.pagos[String(month)]);
+                  // Cobrado por el responsable pero no entregado a tesorería → amarillo.
+                  const collected = !paid && Boolean(row.cobrado?.[String(month)]);
+                  const estado = paid ? 'entregado' : collected ? 'cobrado (pendiente de entregar)' : 'pendiente';
                   return (
                     <td key={month} className="px-1 py-2 text-center">
                       <button
@@ -187,16 +190,18 @@ export function CampaignNumbersTable({
                         onClick={() => toggleMonth(row, month)}
                         disabled={isPending || !canTogglePaid}
                         aria-pressed={paid}
-                        aria-label={`${MONTH_NAMES[i]}: ${paid ? 'pagado' : 'pendiente'}`}
-                        title={`${MONTH_NAMES[i]} — ${paid ? 'pagado' : 'pendiente'}`}
+                        aria-label={`${MONTH_NAMES[i]}: ${estado}`}
+                        title={`${MONTH_NAMES[i]} — ${estado}`}
                         className={[
                           'inline-flex h-7 w-7 items-center justify-center rounded-md border disabled:opacity-60',
                           paid
                             ? 'border-green-500 bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300'
-                            : 'border-gray-300 text-transparent hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800',
+                            : collected
+                              ? 'border-yellow-500 bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300'
+                              : 'border-gray-300 text-transparent hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800',
                         ].join(' ')}
                       >
-                        {paid ? <CheckIcon width={14} height={14} /> : <span className="sr-only">pendiente</span>}
+                        {paid ? <CheckIcon width={14} height={14} /> : collected ? <span aria-hidden>•</span> : <span className="sr-only">pendiente</span>}
                       </button>
                     </td>
                   );
@@ -208,7 +213,8 @@ export function CampaignNumbersTable({
       </div>
       )}
       <p className="text-xs text-gray-500 dark:text-gray-400">
-        Cada casilla (E–D) marca el pago de ese mes para el número. Verde = pagado.
+        Cada casilla (E–D) marca el pago de ese mes. Verde = entregado a tesorería ·
+        Amarillo = cobrado por el responsable (pendiente de entregar).
         El responsable se asigna desde la pestaña de responsables.
       </p>
     </div>

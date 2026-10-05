@@ -80,6 +80,7 @@ export function MiembrosTabs({
   linkedUserByMember,
   contributionPeriods,
   memberOptions,
+  reportedByPeriod,
   canCreateMember,
   canCreateContribution,
   canUpdateMember,
@@ -90,6 +91,8 @@ export function MiembrosTabs({
   linkedUserByMember: Record<string, string>;
   contributionPeriods: ContributionPeriod[];
   memberOptions: MemberOption[];
+  /** periodo 'YYYY-MM-01' → ids de miembros que ya aportaron ese mes. */
+  reportedByPeriod: Record<string, string[]>;
   /** members.create: dar de alta miembros. */
   canCreateMember: boolean;
   /** transactions.create: registrar aportaciones. */
@@ -200,7 +203,7 @@ export function MiembrosTabs({
             memberOptions.length === 0 ? (
               <p className="text-sm text-gray-500">No hay miembros activos. Agrega miembros primero.</p>
             ) : (
-              <ContributionForm members={memberOptions} onDone={close} />
+              <ContributionForm members={memberOptions} reportedByPeriod={reportedByPeriod} onDone={close} />
             )
           }
         </FabModal>

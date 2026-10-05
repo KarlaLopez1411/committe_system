@@ -12,10 +12,13 @@ import {
   createSellerAction,
   deleteSellerAction,
   paySellerMonthAction,
+  markSellerCollectedAction,
   setSellerNumbersAction,
   updateSellerAction,
 } from '@/server/actions/bonus-actions';
+import type { SellerMonthStatusRow } from '@/server/bonus-ledger-service';
 import { CheckIcon, CloseIcon, EditIcon, PayIcon, TrashIcon } from '@/components/ui/icons';
+import { defaultPeriodMonthNumber } from '@/lib/date';
 
 const MONTH_NAMES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -35,11 +38,14 @@ export function SellerManager({
   campaignId,
   sellers,
   unassignedNumbers,
+  monthStatus = [],
   canManage = false,
 }: {
   campaignId: UUID;
   sellers: SellerWithAssignments[];
   unassignedNumbers: UnassignedNumber[];
+  /** Estado por responsable y mes (cobrado/entregado). */
+  monthStatus?: SellerMonthStatusRow[];
   /** bonuses.manage/committee.manage: alta, edición, pago y asignación. */
   canManage?: boolean;
 }) {
@@ -50,10 +56,16 @@ export function SellerManager({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
-  // Mes de pago seleccionado por responsable (1–12); por defecto el mes actual.
-  const currentMonth = new Date().getMonth() + 1;
+  // Mes de pago seleccionado por responsable (1–12). Por defecto: mes anterior
+  // hasta el día 15, mes actual del 16 en adelante (igual que aportaciones).
+  const currentMonth = defaultPeriodMonthNumber();
   const [payMonth, setPayMonth] = useState<Record<string, number>>({});
   const [payMsg, setPayMsg] = useState<string | null>(null);
+
+  // Estado (cobrado/entregado) por 'sellerId:month'.
+  const statusByKey = new Map<string, 'cobrado' | 'entregado'>();
+  for (const r of monthStatus) statusByKey.set(`${r.sellerId}:${r.month}`, r.status);
+  const statusFor = (sellerId: string, month: number) => statusByKey.get(`${sellerId}:${month}`) ?? null;
 
   function paySeller(s: SellerWithAssignments) {
     const month = payMonth[s.id] ?? currentMonth;
@@ -63,8 +75,20 @@ export function SellerManager({
       const result = await paySellerMonthAction(s.id as UUID, campaignId, month);
       if (!result.ok) { setRowError(result.error.message); return; }
       setPayMsg(
-        `Pago registrado: ${s.displayName} · ${MONTH_NAMES[month - 1]} · ${result.value.count} número(s) · $${result.value.amount}.`,
+        `Entregado a tesorería: ${s.displayName} · ${MONTH_NAMES[month - 1]} · ${result.value.count} número(s) · $${result.value.amount}.`,
       );
+      router.refresh();
+    });
+  }
+
+  function markCollected(s: SellerWithAssignments) {
+    const month = payMonth[s.id] ?? currentMonth;
+    setRowError(null);
+    setPayMsg(null);
+    startTransition(async () => {
+      const result = await markSellerCollectedAction(s.id as UUID, campaignId, month);
+      if (!result.ok) { setRowError(result.error.message); return; }
+      setPayMsg(`Marcado como cobrado: ${s.displayName} · ${MONTH_NAMES[month - 1]} (pendiente de entregar a tesorería).`);
       router.refresh();
     });
   }
@@ -268,28 +292,66 @@ export function SellerManager({
                           </>
                         ) : (
                           <>
-                            {/* Combo de mes + botón de pago mensual */}
-                            <select
-                              value={payMonth[s.id] ?? currentMonth}
-                              onChange={(e) => setPayMonth((m) => ({ ...m, [s.id]: Number(e.target.value) }))}
-                              disabled={isPending}
-                              aria-label="Mes a pagar"
-                              className="min-h-touch rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900"
-                            >
-                              {MONTH_NAMES.map((label, i) => (
-                                <option key={label} value={i + 1}>{label}</option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => paySeller(s)}
-                              disabled={isPending || s.totalNumbers === 0}
-                              aria-label="Registrar pago del mes"
-                              title="Registrar pago del mes"
-                              className="rounded-lg border border-brand p-1.5 text-brand hover:bg-brand/10 disabled:opacity-60"
-                            >
-                              <PayIcon />
-                            </button>
+                            {/* Combo de mes + estado + botones cobrar/entregar */}
+                            {(() => {
+                              const selMonth = payMonth[s.id] ?? currentMonth;
+                              const st = statusFor(s.id, selMonth);
+                              const delivered = st === 'entregado';
+                              const collected = st === 'cobrado';
+                              return (
+                                <>
+                                  <select
+                                    value={selMonth}
+                                    onChange={(e) => setPayMonth((m) => ({ ...m, [s.id]: Number(e.target.value) }))}
+                                    disabled={isPending}
+                                    aria-label="Mes"
+                                    className="min-h-touch rounded-lg border border-gray-300 bg-white px-2 py-1 text-xs disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900"
+                                  >
+                                    {MONTH_NAMES.map((label, i) => (
+                                      <option key={label} value={i + 1}>{label}</option>
+                                    ))}
+                                  </select>
+
+                                  {/* Indicador de estado del mes seleccionado */}
+                                  {delivered ? (
+                                    <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/40 dark:text-green-300">
+                                      Entregado
+                                    </span>
+                                  ) : collected ? (
+                                    <span className="rounded-full bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300">
+                                      Cobrado
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                      Pendiente
+                                    </span>
+                                  )}
+
+                                  {/* Marcar cobrado: solo si aún no cobrado ni entregado */}
+                                  <button
+                                    type="button"
+                                    onClick={() => markCollected(s)}
+                                    disabled={isPending || s.totalNumbers === 0 || collected || delivered}
+                                    title="Marcar como cobrado (sin entregar a tesorería)"
+                                    className="rounded-lg border border-yellow-500 px-2 py-1 text-xs font-medium text-yellow-700 hover:bg-yellow-50 disabled:opacity-60 dark:text-yellow-300 dark:hover:bg-yellow-950"
+                                  >
+                                    Cobrado
+                                  </button>
+
+                                  {/* Entregar a tesorería (pago): deshabilitado si ya entregado */}
+                                  <button
+                                    type="button"
+                                    onClick={() => paySeller(s)}
+                                    disabled={isPending || s.totalNumbers === 0 || delivered}
+                                    aria-label="Entregar a tesorería"
+                                    title={delivered ? 'Ya entregado a tesorería' : 'Entregar a tesorería (registra el ingreso)'}
+                                    className="rounded-lg border border-brand p-1.5 text-brand hover:bg-brand/10 disabled:opacity-60"
+                                  >
+                                    <PayIcon />
+                                  </button>
+                                </>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => startEdit(s)}

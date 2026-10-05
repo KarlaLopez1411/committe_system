@@ -29,6 +29,35 @@ export function currentMonthValue(date: Date = new Date()): string {
 }
 
 /**
+ * Mes por defecto para registrar una aportación, en formato `YYYY-MM`.
+ *
+ * Regla: hay un periodo de gracia hasta el día 15 del mes actual, durante el
+ * cual se asume que aún se registra la aportación del MES ANTERIOR. Del día 16
+ * en adelante, el valor por defecto es el MES ACTUAL.
+ */
+export function defaultContributionMonth(date: Date = new Date()): string {
+  // Si estamos en los primeros 15 días, retrocede al mes anterior.
+  const ref = date.getDate() <= 15
+    ? new Date(date.getFullYear(), date.getMonth() - 1, 1)
+    : date;
+  const year = ref.getFullYear();
+  const month = String(ref.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+/**
+ * Número de mes (1–12) por defecto para registrar un pago/aportación mensual,
+ * con la misma regla de gracia que `defaultContributionMonth`: mes anterior
+ * hasta el día 15, mes actual del 16 en adelante.
+ */
+export function defaultPeriodMonthNumber(date: Date = new Date()): number {
+  const ref = date.getDate() <= 15
+    ? new Date(date.getFullYear(), date.getMonth() - 1, 1)
+    : date;
+  return ref.getMonth() + 1;
+}
+
+/**
  * Normaliza un periodo al primer día de su mes: acepta `YYYY-MM` o
  * `YYYY-MM-DD` y devuelve siempre `YYYY-MM-01`. Devuelve el mes en curso si el
  * valor no es válido.

@@ -1,11 +1,11 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 
 import type { UUID } from '@/domain/types';
 import { registerContributionsBatchAction } from '@/server/actions/community-actions';
-import { currentMonthValue, periodFirstOfMonth, todayIso } from '@/lib/date';
+import { defaultContributionMonth, periodFirstOfMonth, todayIso } from '@/lib/date';
 
 export interface MemberOption {
   id: UUID;
@@ -24,7 +24,16 @@ const DEFAULT_AMOUNT = '100';
  * aportación del periodo para todos a la vez, con un monto por persona (por
  * defecto $100). Genera un solo ingreso a caja por el total.
  */
-export function ContributionForm({ members, onDone }: { members: MemberOption[]; onDone?: () => void }) {
+export function ContributionForm({
+  members,
+  reportedByPeriod = {},
+  onDone,
+}: {
+  members: MemberOption[];
+  /** periodo 'YYYY-MM-01' → ids de miembros que ya aportaron (se ocultan). */
+  reportedByPeriod?: Record<string, string[]>;
+  onDone?: () => void;
+}) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -33,10 +42,26 @@ export function ContributionForm({ members, onDone }: { members: MemberOption[];
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [amount, setAmount] = useState(DEFAULT_AMOUNT);
   // El periodo es mes/año (YYYY-MM); al enviar se normaliza a YYYY-MM-01.
-  const [period, setPeriod] = useState(currentMonthValue());
+  // Por defecto: mes anterior hasta el día 15, mes actual del 16 en adelante.
+  const [period, setPeriod] = useState(defaultContributionMonth());
   const [date, setDate] = useState(todayIso());
 
-  const committed = useMemo(() => members.filter((m) => m.monthly_commitment), [members]);
+  // Oculta a los miembros que ya aportaron en el periodo seleccionado.
+  const [showReported, setShowReported] = useState(false);
+  const reportedIds = useMemo(
+    () => new Set(reportedByPeriod[periodFirstOfMonth(period)] ?? []),
+    [reportedByPeriod, period],
+  );
+  const visibleMembers = useMemo(
+    () => (showReported ? members : members.filter((m) => !reportedIds.has(m.id))),
+    [members, reportedIds, showReported],
+  );
+  const reportedCount = members.length - members.filter((m) => !reportedIds.has(m.id)).length;
+
+  const committed = useMemo(
+    () => visibleMembers.filter((m) => m.monthly_commitment),
+    [visibleMembers],
+  );
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -47,9 +72,19 @@ export function ContributionForm({ members, onDone }: { members: MemberOption[];
     });
   }
 
-  function selectAll() { setSelected(new Set(members.map((m) => m.id))); }
+  function selectAll() { setSelected(new Set(visibleMembers.map((m) => m.id))); }
   function selectCommitted() { setSelected(new Set(committed.map((m) => m.id))); }
   function clearAll() { setSelected(new Set()); }
+
+  // Al cambiar el periodo (o lo visible), descarta selecciones de miembros que
+  // ya no aparecen, para no registrar aportaciones de quien ya reportó.
+  useEffect(() => {
+    const visibleIds = new Set(visibleMembers.map((m) => m.id));
+    setSelected((prev) => {
+      const next = new Set([...prev].filter((id) => visibleIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleMembers]);
 
   const total = (Number(amount || 0) * selected.size).toFixed(2);
 
@@ -107,18 +142,28 @@ export function ContributionForm({ members, onDone }: { members: MemberOption[];
       </div>
 
       {/* Atajos de selección */}
-      <div className="flex flex-wrap gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
         <button type="button" onClick={selectAll} disabled={isPending} className="rounded-lg border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800">Todos</button>
         <button type="button" onClick={selectCommitted} disabled={isPending || committed.length === 0} className="rounded-lg border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800">Solo comprometidos ({committed.length})</button>
         <button type="button" onClick={clearAll} disabled={isPending} className="rounded-lg border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800">Limpiar</button>
+        {reportedCount > 0 ? (
+          <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300">
+            <input type="checkbox" checked={showReported} onChange={(e) => setShowReported(e.target.checked)} className="h-4 w-4" />
+            Mostrar los {reportedCount} que ya aportaron
+          </label>
+        ) : null}
       </div>
 
-      {/* Lista de miembros con casillas */}
+      {/* Lista de miembros con casillas (oculta a quienes ya aportaron el mes) */}
       {members.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400">No hay miembros activos. Agrega miembros primero.</p>
+      ) : visibleMembers.length === 0 ? (
+        <p className="text-sm text-gray-500 dark:text-gray-400">Todos los miembros ya aportaron en este periodo.</p>
       ) : (
         <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto rounded-lg border border-gray-200 p-2 dark:border-gray-800">
-          {members.map((m) => (
+          {visibleMembers.map((m) => {
+            const alreadyReported = reportedIds.has(m.id);
+            return (
             <li key={m.id}>
               <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-sm hover:bg-gray-50 dark:hover:bg-gray-900">
                 <input
@@ -129,6 +174,11 @@ export function ContributionForm({ members, onDone }: { members: MemberOption[];
                   className="h-4 w-4"
                 />
                 <span className="flex-1">{m.full_name}</span>
+                {alreadyReported ? (
+                  <span className="rounded-full bg-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                    Ya aportó
+                  </span>
+                ) : null}
                 {m.monthly_commitment ? (
                   <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/40 dark:text-green-300">
                     Comprometido ${String(m.monthly_amount ?? DEFAULT_AMOUNT)}
@@ -136,7 +186,8 @@ export function ContributionForm({ members, onDone }: { members: MemberOption[];
                 ) : null}
               </label>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 

@@ -24,6 +24,7 @@ import {
   type MonthlyCutRow,
   type PrizeDeliveryInput,
   type PrizeDeliveryRow,
+  type SellerMonthStatusRow,
 } from '@/server/bonus-ledger-service';
 
 async function resolveCtx(): Promise<Ctx | null> {
@@ -143,6 +144,28 @@ export async function bonusMonthlyCutAction(campaignId: UUID): Promise<Result<Mo
   const ctx = await resolveCtx();
   if (!ctx) return unauth();
   return createBonusLedgerService().monthlyCut(ctx, campaignId);
+}
+
+/** Marca un mes como COBRADO por el responsable (sin entregar a tesorería). */
+export async function markSellerCollectedAction(
+  sellerId: UUID,
+  campaignId: UUID,
+  month: number,
+): Promise<Result<void>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  const result = await createBonusLedgerService().markSellerCollected(ctx, sellerId, campaignId, month);
+  if (result.ok) revalidateBonus();
+  return result;
+}
+
+/** Estado de cobro/entrega por responsable y mes de la campaña. */
+export async function listSellerMonthStatusAction(
+  campaignId: UUID,
+): Promise<Result<SellerMonthStatusRow[]>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  return createBonusLedgerService().listSellerMonthStatus(ctx, campaignId);
 }
 
 /** Registra la entrega del premio de un mes (número ganador, fecha, responsable). */

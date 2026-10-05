@@ -9,6 +9,7 @@ import {
   listPrizeDeliveriesAction,
   listSellersAction,
   listSellersWithAssignmentsAction,
+  listSellerMonthStatusAction,
   listUnassignedNumbersAction,
 } from '@/server/actions/bonus-actions';
 
@@ -47,13 +48,14 @@ export default async function CampaignDetailPage({
     monthly_amount: string | number; monthly_prize: string | number; status: string;
   };
 
-  const [numbersResult, sellersResult, sellersWithResult, unassignedResult, monthlyCutResult, deliveriesResult] = await Promise.all([
+  const [numbersResult, sellersResult, sellersWithResult, unassignedResult, monthlyCutResult, deliveriesResult, statusResult] = await Promise.all([
     getCampaignLedgerAction(campaignId),
     listSellersAction(),
     listSellersWithAssignmentsAction(campaignId),
     listUnassignedNumbersAction(campaignId),
     bonusMonthlyCutAction(campaignId),
     listPrizeDeliveriesAction(campaignId),
+    listSellerMonthStatusAction(campaignId),
   ]);
 
   const numbers = numbersResult.ok ? numbersResult.value : [];
@@ -62,6 +64,7 @@ export default async function CampaignDetailPage({
   const unassignedNumbers = unassignedResult.ok ? unassignedResult.value : [];
   const monthlyCut = monthlyCutResult.ok ? monthlyCutResult.value : [];
   const prizeDeliveries = deliveriesResult.ok ? deliveriesResult.value : [];
+  const sellerMonthStatus = statusResult.ok ? statusResult.value : [];
 
   return (
     <section className="flex flex-col gap-6">
@@ -99,6 +102,7 @@ export default async function CampaignDetailPage({
                   campaignId={c.id as UUID}
                   sellers={sellersWithAssignments}
                   unassignedNumbers={unassignedNumbers}
+                  monthStatus={sellerMonthStatus}
                   canManage={perms.canManageBonuses}
                 />
               ),

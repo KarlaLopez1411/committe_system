@@ -111,6 +111,13 @@ export default async function MembersPage() {
       monthly_amount: m.monthly_amount ?? null,
     }));
 
+  // Miembros que YA aportaron por periodo (YYYY-MM-01 → ids). El formulario lo
+  // usa para ocultar del listado a quienes ya reportaron el mes seleccionado.
+  const reportedByPeriod: Record<string, string[]> = {};
+  for (const [period, { reported }] of byPeriod.entries()) {
+    reportedByPeriod[period] = [...reported.keys()];
+  }
+
   return (
     <section className="flex flex-col gap-6">
       <h1 className="text-xl font-bold">Miembros</h1>
@@ -119,6 +126,7 @@ export default async function MembersPage() {
         linkedUserByMember={Object.fromEntries(linkedUserByMember)}
         contributionPeriods={periods}
         memberOptions={memberOptions}
+        reportedByPeriod={reportedByPeriod}
         canCreateMember={perms.canCreateMember}
         canCreateContribution={perms.canCreateTransaction}
         canUpdateMember={perms.canUpdateMember}

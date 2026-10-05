@@ -30,15 +30,15 @@ CREATE TABLE IF NOT EXISTS password_change_requests (
 );
 
 -- Índice único parcial: solo una solicitud pendiente por usuario/comité
-CREATE UNIQUE INDEX idx_password_change_requests_pending
+CREATE UNIQUE INDEX IF NOT EXISTS idx_password_change_requests_pending
   ON password_change_requests(user_id, committee_id)
   WHERE status = 'pending';
 
-CREATE INDEX idx_password_change_requests_committee_status
+CREATE INDEX IF NOT EXISTS idx_password_change_requests_committee_status
   ON password_change_requests(committee_id, status);
-CREATE INDEX idx_password_change_requests_user_committee
+CREATE INDEX IF NOT EXISTS idx_password_change_requests_user_committee
   ON password_change_requests(user_id, committee_id);
-CREATE INDEX idx_password_change_requests_requested_at
+CREATE INDEX IF NOT EXISTS idx_password_change_requests_requested_at
   ON password_change_requests(requested_at DESC);
 
 -- =====================================================================

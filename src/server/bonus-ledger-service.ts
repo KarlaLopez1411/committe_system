@@ -29,8 +29,23 @@ export interface LedgerRow {
   beneficiary: string | null;
   sellerId: UUID | null;
   sellerName: string | null;
-  /** Meses pagados como mapa { '1': true, ... }. */
+  /** Meses pagados/entregados como mapa { '1': true, ... }. */
   pagos: PagosMap;
+  /**
+   * Meses COBRADOS por el responsable pero AÚN NO entregados a tesorería
+   * (derivado del estado del seller del número). Se pinta en amarillo.
+   */
+  cobrado: PagosMap;
+}
+
+/** Estado de cobro/entrega de un responsable en un mes. */
+export type SellerMonthStatus = 'cobrado' | 'entregado';
+
+/** Fila del estado por responsable y mes. */
+export interface SellerMonthStatusRow {
+  sellerId: UUID;
+  month: number;
+  status: SellerMonthStatus;
 }
 
 /** Entrega del premio mensual de una campaña. */
@@ -87,6 +102,14 @@ export interface BonusLedgerService {
   ): Promise<Result<{ amount: Money; count: number; transactionId: UUID | null }>>;
   /** Corte por mes de la campaña: pagados/pendientes por mes (número y monto). */
   monthlyCut(ctx: Ctx, campaignId: UUID): Promise<Result<MonthlyCutRow[]>>;
+  /**
+   * Marca un mes como COBRADO por el responsable (dinero juntado, sin entregar
+   * a tesorería). No toca la caja ni los pagos. Idempotente; no sobreescribe un
+   * estado 'entregado' existente.
+   */
+  markSellerCollected(ctx: Ctx, sellerId: UUID, campaignId: UUID, month: number): Promise<Result<void>>;
+  /** Estado de cobro/entrega por responsable y mes de la campaña. */
+  listSellerMonthStatus(ctx: Ctx, campaignId: UUID): Promise<Result<SellerMonthStatusRow[]>>;
   /** Registra la entrega del premio de un mes (número ganador, fecha, responsable). */
   recordPrizeDelivery(ctx: Ctx, campaignId: UUID, data: PrizeDeliveryInput): Promise<Result<{ deliveryId: UUID }>>;
   /** Histórico de entregas de premio de la campaña (por mes). */
@@ -237,14 +260,139 @@ export function createBonusLedgerService(deps: BonusLedgerServiceDeps = {}): Bon
         }
       }
 
-      const rows: LedgerRow[] = res.rows.map((r) => ({
-        bonusNumberId: r.bonus_number_id,
-        number: r.number,
-        beneficiary: r.beneficiary ?? null,
-        sellerId: r.seller_id ?? null,
-        sellerName: r.seller_id ? (nameById.get(r.seller_id) ?? null) : null,
-        pagos: r.pagos ?? {},
-      }));
+      // Estado 'cobrado' (no entregado) por responsable → meses, para pintar en
+      // amarillo las casillas de los números de ese responsable.
+      const cobradoMonthsBySeller = new Map<string, Set<string>>();
+      const { data: statusRows } = await client
+        .from('bonus_seller_month_status')
+        .select('seller_id, month, status')
+        .eq('committee_id', ctx.committeeId)
+        .eq('campaign_id', campaignId)
+        .eq('status', 'cobrado');
+      for (const s of (statusRows ?? []) as { seller_id: UUID; month: number }[]) {
+        const set = cobradoMonthsBySeller.get(s.seller_id) ?? new Set<string>();
+        set.add(String(s.month));
+        cobradoMonthsBySeller.set(s.seller_id, set);
+      }
+
+      const rows: LedgerRow[] = res.rows.map((r) => {
+        const pagos = r.pagos ?? {};
+        const cobrado: PagosMap = {};
+        if (r.seller_id) {
+          const months = cobradoMonthsBySeller.get(r.seller_id);
+          if (months) {
+            for (const m of months) {
+              // Solo amarillo si ese mes aún NO está pagado/entregado.
+              if (!pagos[m]) cobrado[m] = true;
+            }
+          }
+        }
+        return {
+          bonusNumberId: r.bonus_number_id,
+          number: r.number,
+          beneficiary: r.beneficiary ?? null,
+          sellerId: r.seller_id ?? null,
+          sellerName: r.seller_id ? (nameById.get(r.seller_id) ?? null) : null,
+          pagos,
+          cobrado,
+        };
+      });
+      return ok(rows);
+    },
+
+    async markSellerCollected(ctx, sellerId, campaignId, month) {
+      if (!can(ctx, 'bonuses.collect') && !can(ctx, 'bonuses.manage') && !can(ctx, 'committee.manage')) {
+        return err('AUTHZ_FORBIDDEN', 'No tiene permiso para registrar cobros de bonos.');
+      }
+      if (!Number.isInteger(month) || month < 1 || month > 12) {
+        return err('ledger/invalid-month', 'El mes debe estar entre 1 y 12.', 'month');
+      }
+      const client = getClient();
+
+      // Valida que el responsable pertenezca al comité.
+      const { data: seller } = await client
+        .from('bonus_sellers')
+        .select('id')
+        .eq('id', sellerId)
+        .eq('committee_id', ctx.committeeId)
+        .maybeSingle();
+      if (!seller) return err('seller/not-found', 'El responsable indicado no existe.');
+
+      // ¿Ya existe un estado para (campaña, responsable, mes)?
+      const { data: existing } = await client
+        .from('bonus_seller_month_status')
+        .select('id, status')
+        .eq('campaign_id', campaignId)
+        .eq('seller_id', sellerId)
+        .eq('month', month)
+        .maybeSingle();
+
+      if (existing) {
+        const row = existing as { id: UUID; status: SellerMonthStatus };
+        if (row.status === 'entregado') {
+          return err('status/already-delivered', 'Este mes ya fue entregado a tesorería.');
+        }
+        return ok(undefined); // ya está 'cobrado'; idempotente
+      }
+
+      const { error } = await client.from('bonus_seller_month_status').insert({
+        committee_id: ctx.committeeId,
+        campaign_id: campaignId,
+        seller_id: sellerId,
+        month,
+        status: 'cobrado',
+        created_by: ctx.userId,
+      });
+      if (error) return err('status/collect-failed', `No se pudo marcar el cobro: ${error.message}.`);
+      return ok(undefined);
+    },
+
+    async listSellerMonthStatus(ctx, campaignId) {
+      if (!can(ctx, 'bonuses.read') && !can(ctx, 'committee.manage')) {
+        return err('AUTHZ_FORBIDDEN', 'No tiene permiso para consultar el estado de bonos.');
+      }
+      const client = getClient();
+
+      // Estado explícito registrado en la tabla (cobrado/entregado).
+      const { data, error } = await client
+        .from('bonus_seller_month_status')
+        .select('seller_id, month, status')
+        .eq('committee_id', ctx.committeeId)
+        .eq('campaign_id', campaignId);
+      if (error) return err('status/list-failed', `No se pudo cargar el estado: ${error.message}.`);
+
+      // Clave 'sellerId:month' → estado. 'entregado' prevalece sobre 'cobrado'.
+      const byKey = new Map<string, SellerMonthStatus>();
+      const setStatus = (sellerId: UUID, month: number, status: SellerMonthStatus) => {
+        const key = `${sellerId}:${month}`;
+        const prev = byKey.get(key);
+        if (prev === 'entregado') return; // no degradar
+        byKey.set(key, status);
+      };
+      for (const r of (data ?? []) as { seller_id: UUID; month: number; status: SellerMonthStatus }[]) {
+        setStatus(r.seller_id, r.month, r.status);
+      }
+
+      // Deriva 'entregado' desde los pagos reales del libro: cubre pagos hechos
+      // ANTES de este modelo (que solo marcaron pagos[mes]=true, sin crear fila
+      // de estado). Un (responsable, mes) está entregado si algún número suyo
+      // tiene ese mes pagado.
+      const { data: ledger } = await client
+        .from('bonus_number_ledger')
+        .select('seller_id, pagos')
+        .eq('committee_id', ctx.committeeId)
+        .eq('campaign_id', campaignId);
+      for (const r of (ledger ?? []) as { seller_id: UUID | null; pagos: PagosMap | null }[]) {
+        if (!r.seller_id || !r.pagos) continue;
+        for (let m = 1; m <= 12; m++) {
+          if (r.pagos[String(m)]) setStatus(r.seller_id, m, 'entregado');
+        }
+      }
+
+      const rows: SellerMonthStatusRow[] = [...byKey.entries()].map(([key, status]) => {
+        const [sellerId, month] = key.split(':');
+        return { sellerId: sellerId as UUID, month: Number(month), status };
+      });
       return ok(rows);
     },
 
@@ -422,6 +570,32 @@ export function createBonusLedgerService(deps: BonusLedgerServiceDeps = {}): Bon
           return err('payment/income-failed', `No se pudo registrar el ingreso: ${income.error.message}.`);
         }
         transactionId = income.value.transactionId;
+      }
+
+      // Marca el mes del responsable como ENTREGADO a tesorería (upsert sobre el
+      // estado por campaña/responsable/mes). Esto cierra el flujo cobrado→entregado.
+      const nowIso = new Date().toISOString();
+      const { data: existingStatus } = await client
+        .from('bonus_seller_month_status')
+        .select('id')
+        .eq('campaign_id', campaignId)
+        .eq('seller_id', sellerId)
+        .eq('month', month)
+        .maybeSingle();
+      if (existingStatus) {
+        await client
+          .from('bonus_seller_month_status')
+          .update({ status: 'entregado', updated_at: nowIso })
+          .eq('id', (existingStatus as { id: UUID }).id);
+      } else {
+        await client.from('bonus_seller_month_status').insert({
+          committee_id: ctx.committeeId,
+          campaign_id: campaignId,
+          seller_id: sellerId,
+          month,
+          status: 'entregado',
+          created_by: ctx.userId,
+        });
       }
 
       return ok({ amount: total, count: newlyPaid, transactionId });
