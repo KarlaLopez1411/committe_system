@@ -7,7 +7,14 @@ import { err } from '@/domain/types';
 
 import { resolveActionCtx } from '@/server/actions/resolve-ctx';
 import { createContributionService, type ContributionInput, type ContributionBatchInput } from '@/server/contribution-service';
-import { createActivityService, type ActivityInput, type ActivityStatus } from '@/server/activity-service';
+import {
+  createActivityService,
+  type ActivityDetail,
+  type ActivityInput,
+  type ActivityMovementInput,
+  type ActivityResult,
+  type ActivityStatus,
+} from '@/server/activity-service';
 import { createCashClosingService } from '@/server/cash-closing-service';
 
 async function resolveCtx(): Promise<Ctx | null> {
@@ -71,6 +78,69 @@ export async function closeActivityAction(activityId: UUID): Promise<Result<{ su
   const result = await createActivityService().closeCut(ctx, activityId);
   if (result.ok) revalidatePath('/actividades');
   return result;
+}
+
+/** Revalida las vistas afectadas por movimientos/finalización de actividades. */
+function revalidateActivity(activityId: UUID, includeCash = false): void {
+  revalidatePath('/actividades');
+  revalidatePath(`/actividades/${activityId}`);
+  if (includeCash) {
+    revalidatePath('/finanzas');
+    revalidatePath('/dashboard');
+  }
+}
+
+/** Detalle de la actividad: movimientos y totales. */
+export async function getActivityDetailAction(activityId: UUID): Promise<Result<ActivityDetail>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  try {
+    return await createActivityService().getDetail(ctx, activityId);
+  } catch (e) {
+    return err('activity/detail-failed', `No se pudo cargar la actividad: ${e instanceof Error ? e.message : 'error inesperado'}.`);
+  }
+}
+
+/** Registra un ingreso/gasto de la actividad (no afecta caja hasta finalizar). */
+export async function addActivityMovementAction(
+  activityId: UUID,
+  data: ActivityMovementInput,
+): Promise<Result<{ movementId: UUID }>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  try {
+    const result = await createActivityService().addMovement(ctx, activityId, data);
+    if (result.ok) revalidateActivity(activityId);
+    return result;
+  } catch (e) {
+    return err('activity/movement-failed', `No se pudo registrar el movimiento: ${e instanceof Error ? e.message : 'error inesperado'}.`);
+  }
+}
+
+/** Elimina un movimiento de una actividad aún no finalizada. */
+export async function deleteActivityMovementAction(activityId: UUID, movementId: UUID): Promise<Result<void>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  try {
+    const result = await createActivityService().deleteMovement(ctx, movementId);
+    if (result.ok) revalidateActivity(activityId);
+    return result;
+  } catch (e) {
+    return err('activity/movement-delete-failed', `No se pudo eliminar el movimiento: ${e instanceof Error ? e.message : 'error inesperado'}.`);
+  }
+}
+
+/** Finaliza la actividad y pasa sus totales a la caja principal. */
+export async function finalizeActivityAction(activityId: UUID): Promise<Result<{ summary: ActivityResult }>> {
+  const ctx = await resolveCtx();
+  if (!ctx) return unauth();
+  try {
+    const result = await createActivityService().finalize(ctx, activityId);
+    if (result.ok) revalidateActivity(activityId, true);
+    return result;
+  } catch (e) {
+    return err('activity/finalize-failed', `No se pudo finalizar la actividad: ${e instanceof Error ? e.message : 'error inesperado'}.`);
+  }
 }
 
 // ── Cash Closings ─────────────────────────────────────────────────────────────
